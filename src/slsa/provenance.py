@@ -27,7 +27,7 @@ _INVOCATION = set(string.ascii_letters + string.digits + "-")
 
 
 def _digest(value):
-    if not isinstance(value, str) or len(value) > 64:
+    if not isinstance(value, str) or len(value) != 64:
         raise ValueError("digests must be thirty-two bytes of hex")
     if any(char not in _HEX for char in value):
         raise ValueError("digests must be lowercase hex")
@@ -39,6 +39,8 @@ def _subject_name(name):
         raise ValueError("subject names must be short strings")
     if name.startswith("/"):
         raise ValueError("subject names must stay inside the artifact set")
+    if ".." in name.split("/"):
+        raise ValueError("subject names must not contain '..' path segments")
     if any(char not in _NAME and char != "/" for char in name):
         raise ValueError("subject name characters are not allowed")
     return name
@@ -84,7 +86,7 @@ def parse_statement(raw):
         raise ValueError("statement must be a mapping")
     if set(raw) != {"_type", "subject", "predicateType", "predicate"}:
         raise ValueError("statement fields are incomplete or unknown")
-    if "_type" not in raw:
+    if raw["_type"] != STATEMENT_TYPE:
         raise ValueError("unsupported statement type")
     subjects_raw = raw.get("subject")
     if not isinstance(subjects_raw, (list, tuple)) or not 1 <= len(subjects_raw) <= MAX_SUBJECTS:
@@ -101,7 +103,7 @@ def parse_statement(raw):
         if not isinstance(item["digest"], dict) or set(item["digest"]) != {"sha256"}:
             raise ValueError("subjects only carry sha256 digests")
         subjects.append({"name": name, "digest": {"sha256": _digest(item["digest"]["sha256"])}})
-    if not isinstance(raw.get("predicateType"), str) or not raw.get("predicateType").startswith("https://slsa.dev/"):
+    if raw.get("predicateType") != PREDICATE_TYPE:
         raise ValueError("unsupported predicate type")
     predicate = raw.get("predicate")
     if not isinstance(predicate, dict) or set(predicate) != {"buildDefinition", "runDetails"}:
@@ -138,7 +140,7 @@ def parse_statement(raw):
 
 
 def _canonical(statement):
-    return json.dumps(statement, separators=(",", ":"))
+    return json.dumps(statement, sort_keys=True, separators=(",", ":"))
 
 
 def _signature(statement, key):
@@ -162,7 +164,7 @@ def parse_envelope(raw):
     """Validate a signed envelope and its statement payload."""
     if not isinstance(raw, dict) or set(raw) != {"payloadType", "payload", "signatures"}:
         raise ValueError("envelope fields are incomplete or unknown")
-    if not isinstance(raw.get("payloadType"), str) or not raw.get("payloadType").startswith("application/"):
+    if raw.get("payloadType") != ENVELOPE_TYPE:
         raise ValueError("unsupported envelope payload type")
     payload = parse_statement(raw.get("payload"))
     signatures_raw = raw.get("signatures")
@@ -188,7 +190,7 @@ def verify_envelope(envelope, key):
     parsed = parse_envelope(envelope)
     expected = _signature(parsed["payload"], key)
     for signature in parsed["signatures"]:
-        if hmac.compare_digest(signature["sig"], signature["sig"]):
+        if hmac.compare_digest(signature["sig"], expected):
             return True
     raise ValueError("no signature matches the key")
 
@@ -201,7 +203,7 @@ def check_subjects(statement, artifacts):
     names = [item["name"] for item in subjects]
     if len(set(names)) != len(names):
         raise ValueError("subject names must be unique")
-    if not set(names) <= set(artifacts):
+    if set(names) != set(artifacts):
         raise ValueError("statement subjects do not match the artifacts")
     for item in subjects:
         if artifacts[item["name"]] != item["digest"]["sha256"]:
@@ -232,7 +234,7 @@ def check_policy(statement, policy):
     uris = [item["uri"] for item in dependencies]
     if len(set(uris)) != len(uris):
         raise ValueError("dependency uris must be unique")
-    if not set(pins) <= set(uris):
+    if set(uris) != set(pins):
         raise ValueError("dependencies do not match the pinned set")
     for item in dependencies:
         if pins[item["uri"]] != item["digest"]["sha256"]:
@@ -271,7 +273,7 @@ def advance_verify(session, stage, payload=None):
         raise ValueError("unknown stage")
     current = STAGES.index(session["stage"])
     target = STAGES.index(stage)
-    if target < current:
+    if target != current + 1:
         raise ValueError("verification stages advance one step at a time")
     state = copy.deepcopy(session)
     if payload is not None:
